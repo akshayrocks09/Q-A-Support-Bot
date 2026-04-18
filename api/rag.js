@@ -1,13 +1,12 @@
 /**
  * api/rag.js
- * Generates answers using Claude claude-sonnet-4-20250514 with retrieved context.
+ * Generates answers using Groq (llama-3.3-70b-versatile) with retrieved context.
  * Strictly grounds the answer in the provided chunks only.
  */
 
-const axios = require("axios");
+const Groq = require("groq-sdk");
 
-const CLAUDE_API_URL = "https://api.anthropic.com/v1/messages";
-const MODEL = "claude-sonnet-4-20250514";
+const MODEL = "llama-3.3-70b-versatile";
 
 /**
  * Build a grounded system prompt that forces the model to answer
@@ -32,22 +31,23 @@ function formatContext(chunks) {
   return chunks
     .map(
       (chunk, i) =>
-        `<context index="${i + 1}" source="${chunk.url}" title="${chunk.title}">\n${chunk.text}\n</context>`
+        `<context index="${i + 1}" source="${chunk.parentUrl || chunk.url}" title="${chunk.pageTitle || chunk.title}">\n${chunk.text}\n</context>`
     )
     .join("\n\n");
 }
 
 /**
- * Call Claude to generate an answer grounded in the context chunks.
+ * Call Groq to generate an answer grounded in the context chunks.
  *
  * @param {string} question - the user's question
  * @param {Array<{text, url, title, score}>} chunks - retrieved context
- * @param {string} apiKey - Anthropic API key
+ * @param {string} apiKey - Groq API key
  * @returns {{ answer: string }}
  */
 async function generateAnswer(question, chunks, apiKey) {
-  if (!apiKey) throw new Error("ANTHROPIC_API_KEY is required");
+  if (!apiKey) throw new Error("GROQ_API_KEY is required");
 
+  const groq = new Groq({ apiKey });
   const context = formatContext(chunks);
 
   const userMessage = `Here is the relevant context from our knowledge base:
@@ -60,28 +60,17 @@ User question: ${question}
 
 Please answer the question using only the information in the context above.`;
 
-  const response = await axios.post(
-    CLAUDE_API_URL,
-    {
-      model: MODEL,
-      max_tokens: 1024,
-      system: buildSystemPrompt(),
-      messages: [{ role: "user", content: userMessage }],
-    },
-    {
-      headers: {
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-        "Content-Type": "application/json",
-      },
-      timeout: 30000,
-    }
-  );
+  const chatCompletion = await groq.chat.completions.create({
+    messages: [
+      { role: "system", content: buildSystemPrompt() },
+      { role: "user", content: userMessage },
+    ],
+    model: MODEL,
+    temperature: 0.1, // Low temperature for groundedness
+    max_tokens: 1024,
+  });
 
-  const answer = response.data.content
-    .filter((block) => block.type === "text")
-    .map((block) => block.text)
-    .join("\n");
+  const answer = chatCompletion.choices[0]?.message?.content || "No answer generated.";
 
   return { answer };
 }

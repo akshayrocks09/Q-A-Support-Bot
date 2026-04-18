@@ -95,7 +95,7 @@ class Crawler {
       const text = this.extractText($);
       const links = this.extractLinks($, url);
 
-      return { url, title, text, links };
+      return { url, title, text, rawHtml: response.data, links };
     } catch (err) {
       console.warn(`  ⚠ Skipping ${url}: ${err.message}`);
       return null;
@@ -123,6 +123,7 @@ class Crawler {
           url: page.url,
           title: page.title,
           text: page.text,
+          rawHtml: page.rawHtml,
         });
         console.log(`✓ (${page.text.length} chars)`);
 

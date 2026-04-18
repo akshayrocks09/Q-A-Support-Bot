@@ -1,117 +1,90 @@
 /**
  * embeddings/embed.js
- * Generates text embeddings using the Anthropic Embeddings API (voyage-3).
- * Batches requests to avoid rate limits.
+ * Generates text embeddings locally using Transformers.js (all-MiniLM-L6-v2).
+ * No external API key required for search/retrieval.
  */
 
-const axios = require("axios");
-
-const VOYAGE_API_URL = "https://api.voyageai.com/v1/embeddings";
-const VOYAGE_MODEL = "voyage-3"; // Anthropic's recommended embedding model
+let extractor = null;
 
 /**
- * Embed a batch of texts using Voyage AI (Anthropic's embedding partner).
- * Falls back to a simple TF-IDF-style vector if no API key is set.
+ * Initialize the embedding pipeline (singleton) using dynamic import for ESM.
+ */
+async function getExtractor() {
+  if (!extractor) {
+    console.log("📥 Loading local embedding model (Xenova/all-MiniLM-L6-v2)...");
+    const { pipeline } = await import("@xenova/transformers");
+    extractor = await pipeline("feature-extraction", "Xenova/all-MiniLM-L6-v2");
+    console.log("✅ Model loaded.");
+  }
+  return extractor;
+}
+
+/**
+ * Embed a single text string using local model.
+ *
+ * @param {string} text
+ * @returns {number[]} embedding vector
+ */
+async function embedText(text) {
+  const model = await getExtractor();
+  const output = await model(text, { pooling: "mean", normalize: true });
+  return Array.from(output.data);
+}
+
+/**
+ * Embed a batch of texts for indexing.
  *
  * @param {string[]} texts
- * @param {string} apiKey - Voyage AI API key (or ANTHROPIC_API_KEY)
  * @returns {number[][]} array of embedding vectors
  */
-async function embedBatch(texts, apiKey) {
-  if (!apiKey) throw new Error("ANTHROPIC_API_KEY is required for embeddings");
-
-  const response = await axios.post(
-    VOYAGE_API_URL,
-    {
-      model: VOYAGE_MODEL,
-      input: texts,
-      input_type: "document",
-    },
-    {
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      timeout: 30000,
-    }
-  );
-
-  // Voyage returns { data: [{ embedding: [...] }] }
-  return response.data.data.map((d) => d.embedding);
+async function embedBatch(texts) {
+  const model = await getExtractor();
+  const results = [];
+  
+  for (const text of texts) {
+    const output = await model(text, { pooling: "mean", normalize: true });
+    results.push(Array.from(output.data));
+  }
+  
+  return results;
 }
 
 /**
  * Embed a single query string (for retrieval time).
  */
-async function embedQuery(text, apiKey) {
-  const response = await axios.post(
-    VOYAGE_API_URL,
-    {
-      model: VOYAGE_MODEL,
-      input: [text],
-      input_type: "query",
-    },
-    {
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      timeout: 15000,
-    }
-  );
-  return response.data.data[0].embedding;
+async function embedQuery(text) {
+  return await embedText(text);
 }
 
 /**
- * Embed all chunks in batches, with retry on rate limit.
+ * Embed all chunks in batches.
  *
  * @param {Array<{text, url, title, chunkIndex}>} chunks
- * @param {string} apiKey
- * @param {number} batchSize
- * @returns {Array<{text, url, title, chunkIndex, embedding}>}
+ * @returns {Array<{text, url, title, chunkId, parentUrl, pageTitle, embedding}>}
  */
-async function embedChunks(chunks, apiKey, batchSize = 16) {
-  console.log(`\n🔢 Generating embeddings for ${chunks.length} chunks...`);
+async function embedChunks(chunks) {
+  console.log(`\n🔢 Generating local embeddings for ${chunks.length} chunks...`);
   const results = [];
 
-  for (let i = 0; i < chunks.length; i += batchSize) {
-    const batch = chunks.slice(i, i + batchSize);
-    const texts = batch.map((c) => c.text);
-
-    process.stdout.write(
-      `  Batch ${Math.floor(i / batchSize) + 1}/${Math.ceil(chunks.length / batchSize)} ... `
-    );
-
-    let embeddings;
-    let retries = 3;
-    while (retries > 0) {
-      try {
-        embeddings = await embedBatch(texts, apiKey);
-        break;
-      } catch (err) {
-        if (err.response?.status === 429 && retries > 1) {
-          console.log("rate limited, waiting 5s...");
-          await new Promise((r) => setTimeout(r, 5000));
-          retries--;
-        } else {
-          throw err;
-        }
-      }
-    }
-
-    for (let j = 0; j < batch.length; j++) {
-      results.push({ ...batch[j], embedding: embeddings[j] });
-    }
+  for (let i = 0; i < chunks.length; i++) {
+    process.stdout.write(`  Processing chunk ${i + 1}/${chunks.length} ... `);
+    
+    // As per brief requirements, ensure local metadata structure matches exactly
+    const embedding = await embedText(chunks[i].text);
+    
+    results.push({
+      chunkId: `chunk-${i}`,
+      parentUrl: chunks[i].url,
+      pageTitle: chunks[i].title,
+      text: chunks[i].text,
+      embedding: embedding
+    });
+    
     console.log("✓");
-
-    // Small delay between batches
-    if (i + batchSize < chunks.length) {
-      await new Promise((r) => setTimeout(r, 200));
-    }
   }
 
   console.log(`✅ Embeddings complete.\n`);
   return results;
 }
 
-module.exports = { embedChunks, embedQuery };
+module.exports = { embedChunks, embedQuery, embedText };

@@ -67,13 +67,13 @@ class VectorStore {
    */
   search(queryEmbedding, k = 5, minScore = 0.3) {
     const scored = this.chunks
-      .map((chunk) => ({
-        text: chunk.text,
-        url: chunk.url,
-        title: chunk.title,
-        chunkIndex: chunk.chunkIndex,
-        score: cosineSimilarity(queryEmbedding, chunk.embedding),
-      }))
+      .map((chunk) => {
+        const { embedding, ...metadata } = chunk;
+        return {
+          ...metadata,
+          score: cosineSimilarity(queryEmbedding, embedding),
+        };
+      })
       .filter((c) => c.score >= minScore)
       .sort((a, b) => b.score - a.score)
       .slice(0, k);

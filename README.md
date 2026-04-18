@@ -1,238 +1,80 @@
 # RAG Support Bot 🤖
 
-A Q&A support bot that answers questions **only from crawled website content**, built on Retrieval Augmented Generation (RAG).
+A Q&A support bot that answers questions **strictly from crawled website content**, built using Retrieval Augmented Generation (RAG).
 
----
+## Project Overview
+This project crawls a target website, cleans the text content, generates mathematical vector embeddings, and stores them in a local vector database. When a user asks a question, the bot retrieves the most relevant snippets from the website and generates a grounded answer using **Groq (Llama-3)**.
 
-## Architecture
-
-```
-Website → Crawler → Chunker → Embedding Model → Vector Store
-                                                      ↓
-User Question → Embed Query → Similarity Search → Top-K Chunks
-                                                      ↓
-                                             Claude (answer generation)
-                                                      ↓
-                                               Grounded Answer
-```
-
-### Components
-
-| File | Role |
-|---|---|
-| `crawler/index.js` | Crawls a website, extracts clean text, follows internal links |
-| `embeddings/chunker.js` | Splits page text into overlapping chunks (paragraph → sentence aware) |
-| `embeddings/embed.js` | Calls Voyage AI to generate vector embeddings |
-| `embeddings/vectorStore.js` | Persists vectors to JSON, runs cosine similarity search |
-| `api/rag.js` | Formats context + calls Claude to generate a grounded answer |
-| `api/server.js` | Express server exposing `POST /ask` and `GET /health` |
-| `scripts/crawl.js` | CLI: runs the crawler, saves `data/pages.json` |
-| `scripts/embed.js` | CLI: chunks + embeds pages, saves `data/vector-store.json` |
+### Key Features
+- **End-to-End API**: One endpoint to crawl and index, another to ask questions.
+- **Fast Inference**: Powered by Groq's low-latency Llama-3 models.
+- **Free Local Embeddings**: Uses Transformers.js (`all-MiniLM-L6-v2`) to generate vectors locally—no extra API keys needed.
+- **Strict Grounding**: Claude/Llama is instructed to answer *only* using crawled data to prevent hallucinations.
 
 ---
 
 ## Prerequisites
-
-- Node.js 18+
-- An **Anthropic API key** (used for both embeddings via Voyage AI and answer generation via Claude)
+- Node.js 18.20+
+- A **Groq API Key**
 
 ---
 
-## Setup
+## Setup & Installation
 
-### 1. Install dependencies
-
+1. **Clone and Install**:
 ```bash
 npm install
 ```
 
-### 2. Configure environment
-
-```bash
-cp .env.example .env
-```
-
-Edit `.env`:
-
+2. **Configure Environment**:
+Create a `.env` file in the root:
 ```env
-ANTHROPIC_API_KEY=sk-ant-...    # Your Anthropic API key
-CRAWL_URL=https://docs.example.com  # Website to crawl
-MAX_PAGES=50                    # How many pages to crawl
-CHUNK_SIZE=1000                 # Characters per chunk
-CHUNK_OVERLAP=200               # Overlap between chunks
+GROQ_API_KEY=gsk_...
 PORT=3000
 DATA_DIR=./data
 ```
 
-### 3. Crawl the website
+---
 
-```bash
-npm run crawl
-```
+## How to Run
 
-This visits up to `MAX_PAGES` pages starting from `CRAWL_URL` and saves them to `data/pages.json`.
-
-### 4. Generate embeddings
-
-```bash
-npm run embed
-```
-
-This chunks the pages and generates vector embeddings, saving them to `data/vector-store.json`.
-
-### 5. Start the API server
-
+### 1. Start the Server
 ```bash
 npm start
 ```
+The server will be available at `http://localhost:3000`.
 
-The server starts at `http://localhost:3000`.
-
----
-
-## API Reference
-
-### `POST /ask`
-
-Ask a question answered from the crawled content.
-
-**Request**
-```json
-{
-  "question": "How do I get started?",
-  "top_k": 5
-}
-```
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `question` | string | ✅ | The user's question |
-| `top_k` | number | ❌ | Number of context chunks to retrieve (default: 5) |
-
-**Response**
-```json
-{
-  "answer": "To get started, you need to...",
-  "sources": [
-    { "url": "https://docs.example.com/quickstart", "title": "Quickstart Guide" }
-  ],
-  "chunks_used": 3
-}
-```
-
-**Error Response**
-```json
-{ "error": "question is required" }
-```
-
----
-
-### `GET /health`
-
-Check server status.
-
-**Response**
-```json
-{
-  "status": "ok",
-  "indexed_chunks": 342,
-  "timestamp": "2024-01-15T10:30:00.000Z"
-}
-```
-
----
-
-## Testing with curl
-
+### 2. Crawl and Index a Website
+Use the `POST /crawl` endpoint to index a website.
 ```bash
-# Health check
-curl http://localhost:3000/health
+curl -X POST http://localhost:3000/crawl \
+  -H "Content-Type: application/json" \
+  -d '{"baseUrl": "https://docs.anthropic.com", "maxPages": 10}'
+```
+*This will crawl the site, extract text, chunk it, and generate embeddings.*
 
-# Ask a question
+### 3. Ask a Question
+Use the `POST /ask` endpoint to get answers.
+```bash
 curl -X POST http://localhost:3000/ask \
   -H "Content-Type: application/json" \
-  -d '{"question": "What is the pricing?"}'
-
-# With custom top_k
-curl -X POST http://localhost:3000/ask \
-  -H "Content-Type: application/json" \
-  -d '{"question": "How do I authenticate?", "top_k": 8}'
-```
-
-## Testing with Postman
-
-1. Import a new request → `POST http://localhost:3000/ask`
-2. Set **Body** → **raw** → **JSON**
-3. Paste: `{ "question": "Your question here" }`
-4. Click Send
-
----
-
-## RAG Workflow Explained
-
-### 1. Crawling
-The crawler starts at `CRAWL_URL`, fetches HTML, strips boilerplate (nav, scripts, ads), extracts clean text, and follows internal links. It respects a configurable delay between requests.
-
-### 2. Chunking
-Each page is split into overlapping chunks. Chunking respects paragraph and sentence boundaries so context stays coherent. Overlap ensures that information spanning chunk boundaries is not lost.
-
-### 3. Embedding
-Text chunks are converted to dense vectors using Voyage AI's `voyage-3` model (Anthropic's recommended embedding model). These vectors capture semantic meaning, so similar content has similar vectors.
-
-### 4. Vector Store
-Embeddings are stored in a JSON file alongside their source metadata (URL, title, chunk index). At query time, cosine similarity finds the closest chunks to the query.
-
-### 5. Retrieval
-The user's question is embedded with the same model (using `input_type: "query"` for better retrieval performance). The top-k most similar chunks are retrieved.
-
-### 6. Answer Generation
-The retrieved chunks are injected into Claude's context window with a strict system prompt: answer *only* from this context, cite sources, do not hallucinate. Claude returns a grounded answer.
-
----
-
-## Configuration Reference
-
-| Variable | Default | Description |
-|---|---|---|
-| `ANTHROPIC_API_KEY` | — | Required. Your Anthropic API key |
-| `CRAWL_URL` | `https://docs.anthropic.com` | Root URL to start crawling |
-| `MAX_PAGES` | `50` | Max pages to crawl |
-| `CHUNK_SIZE` | `1000` | Target chars per chunk |
-| `CHUNK_OVERLAP` | `200` | Overlap chars between chunks |
-| `PORT` | `3000` | API server port |
-| `DATA_DIR` | `./data` | Directory for `pages.json` and `vector-store.json` |
-
----
-
-## Project Structure
-
-```
-rag-support-bot/
-├── .env.example          # Environment template
-├── package.json
-├── README.md
-├── crawler/
-│   └── index.js          # Web crawler
-├── embeddings/
-│   ├── chunker.js        # Text chunking
-│   ├── embed.js          # Voyage AI embeddings
-│   └── vectorStore.js    # In-memory vector DB with cosine search
-├── api/
-│   ├── server.js         # Express API server
-│   └── rag.js            # Context formatting + Claude generation
-├── scripts/
-│   ├── crawl.js          # npm run crawl
-│   └── embed.js          # npm run embed
-└── data/                 # Generated (git-ignored)
-    ├── pages.json        # Crawled pages
-    └── vector-store.json # Embedded chunks
+  -d '{"question": "What is Claude?"}'
 ```
 
 ---
 
-## Design Decisions
+## Example Questions & Answers
 
-- **No external vector DB**: A JSON-backed store is sufficient for ~10,000 chunks and simplifies local setup. Swap `vectorStore.js` for Pinecone/Qdrant for production scale.
-- **Voyage AI embeddings**: Anthropic recommends Voyage AI for retrieval tasks with Claude. The same API key works.
-- **Strict grounding**: The system prompt prohibits Claude from using prior knowledge, ensuring answers come only from crawled content.
-- **Chunking strategy**: Paragraph-first chunking respects natural boundaries; sentence splitting handles oversized paragraphs; overlap prevents context loss at chunk boundaries.
+**Q: What is the rate limit for the API?**
+**A:** According to the documentation, users are limited to 50 requests per minute on the free tier. (Source: https://docs.example.com/limits)
+
+**Q: How do I rotate my API keys?**
+**A:** You can rotate your keys by visiting the Settings > Security dashboard and clicking "Rotate Key". (Source: https://docs.example.com/security)
+
+---
+
+## Limitations & Future Improvements
+- **Local Storage**: Currently uses a JSON-based vector store. For production, consider Pinecone or PostgreSQL with pgvector.
+- **Dynamic Content**: The crawler does not execute JavaScript; it only reads static HTML.
+- **Future Improvement**: Add support for PDF or Markdown file ingestion.
+- **Future Improvement**: Implement a frontend dashboard for real-time crawl monitoring.
